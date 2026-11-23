@@ -156,6 +156,9 @@ pub struct AiPanelState {
     pub expanded_model_name: Option<String>,
     pub prompt_expanding: bool,
     pub prompt_status: Option<String>,
+    /// Scroll the finished result into view once: it sits under every setting, and the status line under the start
+    /// button asks to preview and apply it.
+    pub reveal_preview: bool,
     pub negative_prompt: String,
 
     pub width: u32,
@@ -241,6 +244,7 @@ impl AiPanelState {
             expanded_model_name: None,
             prompt_expanding: false,
             prompt_status: None,
+            reveal_preview: false,
             negative_prompt: String::new(),
             width: 1024,
             height: 1024,
@@ -460,6 +464,7 @@ impl AiPanelState {
             self.error_banner = None;
             let elapsed = task.metadata.get("elapsed_sec").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
             let vram = task.metadata.get("peak_vram_mb").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            self.reveal_preview = true;
             self.status_banner = Some(format!("生成完成（耗時 {elapsed:.1}s，峰值 VRAM {vram} MiB），請預覽後套用為新圖層"));
         } else if task.status == "failed" {
             let msg = task
@@ -510,19 +515,27 @@ fn load_preview_texture(_ctx: &egui::Context, _path: &str) -> Option<TextureHand
 /// Draws the dockable AI panel inside PhotoCraft's right-hand dock column.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    if !app.ai.initialized {
-        app.ai.initialized = true;
-        app.ai.trigger_refresh();
-    }
+    ensure_worker_checked(app);
     if !ui.is_sizing_pass() {
         tick_reverse_prompt(app, &ctx);
     }
+    // The start button, the task state and its progress stay pinned under the settings: the panel's group is short by
+    // default, and the settings scroll above it.
+    egui::Panel::bottom("ai_panel_footer")
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4)))
+        .show(ui, |ui| {
+            ui.push_id("ai_panel_actions", |ui| {
+                draw_action_bar(app, ui);
+                draw_banners(app, ui);
+            })
+        });
 
     // Self-scroll directly via egui::ScrollArea with a single stable ID namespace so TextEdit
     // never loses keyboard focus or triggers duplicate-ID warnings in flyouts.
     egui::ScrollArea::vertical()
         .id_salt("ai_panel_scroll")
         .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
         .show(ui, |ui| {
             ui.push_id("ai_panel_body", |ui| {
                 draw_worker_header(app, ui);
@@ -538,11 +551,38 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
                 draw_mode_inputs(app, ui);
                 draw_lora_section(app, ui);
                 draw_params_section(app, ui);
-                ui.separator();
-                draw_action_bar(app, ui);
                 draw_status_and_preview(app, ui);
             });
         });
+}
+
+/// Checks the worker once, the first time either AI panel shows: 擷取文字 in 圖片反推 needs the worker as much as
+/// AI 繪圖 does, and it used to refuse ("尚未就緒") until AI 繪圖 had been opened once.
+fn ensure_worker_checked(app: &mut PhotocraftApp) {
+    if !app.ai.initialized && app.ai.rx.is_none() {
+        app.ai.initialized = true;
+        app.ai.trigger_refresh();
+    }
+}
+
+/// Checks the worker again, unless another worker call is in flight (it shares the one channel).
+pub(crate) fn recheck_worker(app: &mut PhotocraftApp) {
+    if app.ai.rx.is_none() {
+        app.ai.initialized = true;
+        app.ai.trigger_refresh();
+    }
+}
+
+/// Puts `prompt` in AI 繪圖 and brings that panel forward, as every 送至 AI 繪圖 button does.
+fn send_to_ai_panel(app: &mut PhotocraftApp, prompt: String) {
+    app.ai.prompt = prompt;
+    let _ = crate::panel_docking::show_panel(app, "ai", Some(true));
+}
+
+/// Narrows the next slider so it and its value field fit in the room left on the row.
+fn fit_slider(ui: &mut Ui) {
+    let value = ui.spacing().interact_size.x + 2.0 * ui.spacing().item_spacing.x + 12.0;
+    ui.spacing_mut().slider_width = (ui.available_width() - value).max(40.0);
 }
 
 fn draw_worker_header(app: &mut PhotocraftApp, ui: &mut Ui) {
@@ -623,29 +663,34 @@ fn draw_model_row(app: &mut PhotocraftApp, ui: &mut Ui) {
 fn draw_model_settings(app: &mut PhotocraftApp, ui: &mut Ui) {
     ui.group(|ui| {
         ui.strong("AI 模型與 API 設定");
+        // 測試連線 is laid first, right to left, and the field takes the room left: after a default-width field the
+        // button ran past the dock's edge and widened the whole group. The other fields fill their row the same way.
         ui.horizontal(|ui| {
             ui.label("提示詞 API：");
-            ui.text_edit_singleline(&mut app.ai.prompt_api_url);
-            if ui.small_button("測試連線").clicked() {
-                let url = app.ai.prompt_api_url.clone();
-                app.ai.spawn_bg(move || BgEvent::PromptApiTested(ai_client::test_prompt_api(&url)));
-            }
+            let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("測試連線").clicked() {
+                    let url = app.ai.prompt_api_url.clone();
+                    app.ai.spawn_bg(move || BgEvent::PromptApiTested(ai_client::test_prompt_api(&url)));
+                }
+                ui.add(egui::TextEdit::singleline(&mut app.ai.prompt_api_url).desired_width(ui.available_width()));
+            });
         });
         ui.horizontal(|ui| {
             ui.label("模型 ID：");
-            ui.text_edit_singleline(&mut app.ai.draft_model.model_id);
+            ui.add(egui::TextEdit::singleline(&mut app.ai.draft_model.model_id).desired_width(ui.available_width()));
         });
         ui.horizontal(|ui| {
             ui.label("顯示名稱：");
-            ui.text_edit_singleline(&mut app.ai.draft_model.display_name);
+            ui.add(egui::TextEdit::singleline(&mut app.ai.draft_model.display_name).desired_width(ui.available_width()));
         });
         ui.horizontal(|ui| {
             ui.label("權重檔：");
-            ui.text_edit_singleline(&mut app.ai.draft_model.diffusion_model_path);
+            ui.add(egui::TextEdit::singleline(&mut app.ai.draft_model.diffusion_model_path).desired_width(ui.available_width()));
         });
         ui.horizontal(|ui| {
             ui.label("LoRA 目錄：");
-            ui.text_edit_singleline(&mut app.ai.draft_model.lora_dir);
+            ui.add(egui::TextEdit::singleline(&mut app.ai.draft_model.lora_dir).desired_width(ui.available_width()));
         });
         ui.horizontal(|ui| {
             ui.label("VRAM 策略：");
@@ -722,12 +767,14 @@ fn draw_prompt_section(app: &mut PhotocraftApp, ui: &mut Ui) {
                 if ui.small_button("套用擴寫").clicked() {
                     app.ai.prompt = expanded;
                     app.ai.expanded_prompt_preview = None;
+                    app.ai.prompt_status = None;
                 }
                 if ui.small_button("還原原文").clicked() {
                     if let Some(orig) = app.ai.original_prompt_backup.take() {
                         app.ai.prompt = orig;
                     }
                     app.ai.expanded_prompt_preview = None;
+                    app.ai.prompt_status = None;
                 }
             });
         });
@@ -748,7 +795,7 @@ fn draw_mode_inputs(app: &mut PhotocraftApp, ui: &mut Ui) {
         AiMode::TextToImage => {}
         AiMode::ImageToImage => {
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("來源影像：");
                 for src in [SourceKind::Composite, SourceKind::ActiveLayer, SourceKind::ExternalFile] {
                     ui.selectable_value(&mut app.ai.i2i_source, src, src.label());
@@ -759,6 +806,7 @@ fn draw_mode_inputs(app: &mut PhotocraftApp, ui: &mut Ui) {
             }
             if caps.supports_strength {
                 ui.checkbox(&mut app.ai.use_strength, "指定重繪幅度（Denoising Strength）");
+                fit_slider(ui);
                 ui.add_enabled(app.ai.use_strength, egui::Slider::new(&mut app.ai.strength, 0.01..=1.0).fixed_decimals(2));
             }
         }
@@ -766,10 +814,11 @@ fn draw_mode_inputs(app: &mut PhotocraftApp, ui: &mut Ui) {
             ui.separator();
             if caps.supports_strength {
                 ui.checkbox(&mut app.ai.use_strength, "指定重繪幅度（Denoising Strength）");
+                fit_slider(ui);
                 ui.add_enabled(app.ai.use_strength, egui::Slider::new(&mut app.ai.strength, 0.01..=1.0).fixed_decimals(2));
             }
             ui.small("遮罩語義：白色=允許修改、黑色=保留原像素、灰色=部分混合");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("遮罩來源：");
                 for ms in [MaskSourceKind::Auto, MaskSourceKind::Selection, MaskSourceKind::LayerMask] {
                     ui.selectable_value(&mut app.ai.mask_source, ms, ms.label());
@@ -777,6 +826,7 @@ fn draw_mode_inputs(app: &mut PhotocraftApp, ui: &mut Ui) {
             });
             ui.horizontal(|ui| {
                 ui.label("邊緣羽化 (px)：");
+                fit_slider(ui);
                 ui.add(egui::Slider::new(&mut app.ai.feather_px, 0.0..=32.0).fixed_decimals(1));
             });
         }
@@ -792,13 +842,15 @@ fn draw_mode_inputs(app: &mut PhotocraftApp, ui: &mut Ui) {
                     add_canvas_snapshot_ref(app, "activeLayer", "目前圖層");
                 }
             });
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut app.ai.multi_external_input).hint_text("外部參考圖路徑…"));
+            // Right to left: the button first, then the path field takes the room left, so neither runs off the edge.
+            let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("+ 加入").clicked() && !app.ai.multi_external_input.trim().is_empty() {
                     let p = app.ai.multi_external_input.trim().to_string();
                     app.ai.multi_refs.push(MultiImageRef { path: p, label: "外部圖片".to_string(), role: String::new() });
                     app.ai.multi_external_input.clear();
                 }
+                ui.add(egui::TextEdit::singleline(&mut app.ai.multi_external_input).hint_text("外部參考圖路徑…").desired_width(ui.available_width()));
             });
             let mut move_up: Option<usize> = None;
             let mut remove_idx: Option<usize> = None;
@@ -806,10 +858,11 @@ fn draw_mode_inputs(app: &mut PhotocraftApp, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.small(format!("#{}: {}", idx + 1, item.label));
                     ui.add(egui::TextEdit::singleline(&mut item.role).hint_text("角色/用途說明").desired_width(110.0));
-                    if idx > 0 && ui.small_button("↑").clicked() {
+                    if idx > 0 && ui.small_button("↑").on_hover_text("上移").clicked() {
                         move_up = Some(idx);
                     }
-                    if ui.small_button("✕").clicked() {
+                    // "×": the interface font has no "✕", which drew as an empty box.
+                    if ui.small_button("×").on_hover_text("移除").clicked() {
                         remove_idx = Some(idx);
                     }
                 });
@@ -871,6 +924,7 @@ fn draw_lora_section(app: &mut PhotocraftApp, ui: &mut Ui) {
                 if let Some(sel) = app.ai.selected_loras.iter_mut().find(|s| s.lora_id == item.lora_id) {
                     ui.horizontal(|ui| {
                         ui.small("權重：");
+                        fit_slider(ui);
                         ui.add(egui::Slider::new(&mut sel.weight, item.weight_min..=item.weight_max).fixed_decimals(2));
                     });
                 }
@@ -904,28 +958,32 @@ fn draw_params_section(app: &mut PhotocraftApp, ui: &mut Ui) {
             if caps.supports_steps {
                 ui.horizontal(|ui| {
                     ui.label("排程步數 (Steps)：");
+                    fit_slider(ui);
                     ui.add(egui::Slider::new(&mut app.ai.steps, 1..=50));
                 });
                 if let Some(task) = &app.ai.last_task {
                     let eff = task.progress.effective_steps
                         .or_else(|| task.metadata.get("effective_steps").and_then(|v| v.as_u64()).map(|v| v as u32));
-                    if let Some(eff_steps) = eff {
-                        let sched = task.progress.scheduled_steps
-                            .or_else(|| task.metadata.get("steps").and_then(|v| v.as_u64()).map(|v| v as u32))
-                            .unwrap_or(app.ai.steps);
-                        ui.small(format!("實際去噪步數 (Effective Steps)：{eff_steps} 步（排程 {sched} 步，由 Scheduler 回報）"));
+                    let sched = task.progress.scheduled_steps
+                        .or_else(|| task.metadata.get("steps").and_then(|v| v.as_u64()).map(|v| v as u32))
+                        .unwrap_or(app.ai.steps);
+                    // Only when the scheduler ran a different count: "8 步（排程 8 步）" repeated the slider.
+                    if let Some(eff_steps) = eff.filter(|eff| *eff != sched) {
+                        ui.small(format!("實際去噪 {eff_steps} 步（排程 {sched} 步）"));
                     }
                 }
             }
             if caps.supports_guidance {
                 ui.horizontal(|ui| {
                     ui.label("引導強度：");
+                    fit_slider(ui);
                     ui.add(egui::Slider::new(&mut app.ai.guidance, 0.5..=12.0).fixed_decimals(1));
                 });
             }
             if caps.supports_batch {
                 ui.horizontal(|ui| {
                     ui.label("張數：");
+                    fit_slider(ui);
                     ui.add(egui::Slider::new(&mut app.ai.batch_count, 1..=caps.max_batch_count.max(1)));
                 });
             }
@@ -993,7 +1051,11 @@ fn draw_action_bar(app: &mut PhotocraftApp, ui: &mut Ui) {
                 other if !other.is_empty() => other,
                 _ => "處理中",
             };
-            ui.add(egui::ProgressBar::new(0.0).text(format!("{stage_zh}…")));
+            // Unknown progress: a spinner, not an empty bar (whose zero-width fill drew a dot over the text).
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.small(format!("{stage_zh}…"));
+            });
         }
     }
 }
@@ -1169,8 +1231,7 @@ pub(crate) fn draw_generation_prompt_in_properties(app: &mut PhotocraftApp, ui: 
                 ui.ctx().copy_text(prompt.clone());
             }
             if ui.small_button("送至 AI 繪圖").clicked() {
-                app.ai.prompt = prompt.clone();
-                let _ = crate::panel_docking::show_panel(app, "ai", Some(true));
+                send_to_ai_panel(app, prompt.clone());
             }
         });
         ui.small("提示詞隨圖層儲存於 PSD 文件");
@@ -1323,14 +1384,17 @@ fn start_generation(app: &mut PhotocraftApp) {
     });
 }
 
-fn draw_status_and_preview(app: &mut PhotocraftApp, ui: &mut Ui) {
+/// The result of the last start, apply or worker call, under the start button.
+fn draw_banners(app: &PhotocraftApp, ui: &mut Ui) {
     if let Some(err) = &app.ai.error_banner {
         ui.colored_label(Color32::from_rgb(235, 100, 90), err);
     }
     if let Some(msg) = &app.ai.status_banner {
         ui.small(msg);
     }
+}
 
+fn draw_status_and_preview(app: &mut PhotocraftApp, ui: &mut Ui) {
     if app.ai.previews.is_empty() {
         return;
     }
@@ -1355,10 +1419,22 @@ fn draw_status_and_preview(app: &mut PhotocraftApp, ui: &mut Ui) {
             let scale = (max_w / size.x.max(1.0)).min(260.0 / size.y.max(1.0)).min(1.0);
             ui.image((tex.id(), size * scale));
         }
-        ui.small(format!("{}×{} | Seed: {:?}", prev.item.width, prev.item.height, prev.item.seed));
+        // "Seed: Some(5670…)" printed Rust's debug form of the seed.
+        let (w, h) = (prev.item.width, prev.item.height);
+        ui.small(match prev.item.seed {
+            Some(seed) => format!("{w}×{h}，種子 {seed}"),
+            None => format!("{w}×{h}"),
+        });
     }
 
-    if !chosen_path.is_empty() && ui.button("套用為新圖層").clicked() {
+    if chosen_path.is_empty() {
+        return;
+    }
+    let apply = ui.button("套用為新圖層");
+    if std::mem::take(&mut app.ai.reveal_preview) {
+        apply.scroll_to_me(Some(egui::Align::Max));
+    }
+    if apply.clicked() {
         apply_generated_layer(app, &chosen_path);
     }
 }
@@ -1519,6 +1595,7 @@ pub fn trigger_reverse_selection(app: &mut PhotocraftApp) {
 /// Dedicated "圖片反推" panel docked right next to the "圖層 (Layers)" tab.
 pub fn reverse_panel(app: &mut PhotocraftApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
+    ensure_worker_checked(app);
     if !ui.is_sizing_pass() {
         tick_reverse_prompt(app, &ctx);
     }
@@ -1533,16 +1610,19 @@ pub fn reverse_panel(app: &mut PhotocraftApp, ui: &mut Ui) {
 
         let has_sel = app.session.active().is_some_and(|st| st.doc.selection.is_some());
 
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(has_sel && !app.ai.reverse_running, |ui| {
-                if ui.button("反推圖片（新增圖層並反推目前選取範圍）").clicked() {
-                    trigger_reverse_selection(app);
-                }
-            });
-            if !has_sel {
-                ui.small("（請先使用物件選取工具或其他選取工具完成選取，再按下「反推圖片」）");
+        ui.add_enabled_ui(has_sel && !app.ai.reverse_running, |ui| {
+            if ui
+                .button("反推選取範圍（新增圖層）")
+                .on_hover_text("把選取範圍複製成新圖層，再以視覺模型反推提示詞")
+                .clicked()
+            {
+                trigger_reverse_selection(app);
             }
         });
+        // On its own line: beside the button it wrapped one character at a time in a narrow dock.
+        if !has_sel {
+            ui.small("請先用選取工具框選範圍");
+        }
 
         if app.ai.reverse_running {
             ui.horizontal(|ui| {
@@ -1571,7 +1651,7 @@ pub fn reverse_panel(app: &mut PhotocraftApp, ui: &mut Ui) {
                     ctx.copy_text(app.ai.reverse_final_prompt.clone());
                 }
                 if ui.small_button("送至 AI 繪圖").clicked() {
-                    app.ai.prompt = app.ai.reverse_final_prompt.clone();
+                    send_to_ai_panel(app, app.ai.reverse_final_prompt.clone());
                 }
             }
         });
@@ -1650,7 +1730,7 @@ pub fn draw_layer_reverse_record_in_properties(
                     ctx.copy_text(edited_prompt.clone());
                 }
                 if ui.small_button("送至 AI 繪圖").clicked() {
-                    app.ai.prompt = edited_prompt;
+                    send_to_ai_panel(app, edited_prompt);
                 }
             }
         });
@@ -1681,3 +1761,7 @@ mod quick_tests {
         assert_eq!(job.mode, AiMode::TextToImage);
     }
 }
+
+#[cfg(test)]
+#[path = "ai_panel_tests.rs"]
+mod ui_tests;

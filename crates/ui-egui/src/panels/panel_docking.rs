@@ -134,7 +134,49 @@ fn planned(app: &PhotocraftApp, actions: &[Action<String>]) -> Result<(Workspace
     if let Some(unknown) = next.layout.panels().into_iter().find(|panel| !registry::registered(panel)) {
         return Err(format!("`{unknown}` is not a registered panel"));
     }
+    snap_sizes(&mut next.layout);
     Ok((next, closed))
+}
+
+/// Rounds the layout's remembered sizes (column widths, group heights, fixed split sizes) to whole points. A divider
+/// drag or a `dockWidth` request leaves fractions (`261.37`), and a column at a fractional width lays every panel in it
+/// off egui's rounding grid: debug builds then paint egui's orange `Unaligned` marks over the tab strips.
+fn snap_sizes(layout: &mut Layout<String>) {
+    fn snap(size: &mut Option<f32>) {
+        if let Some(v) = size.as_mut()
+            && v.is_finite()
+        {
+            *v = v.round();
+        }
+    }
+    fn snap_column(column: &mut craft::behavior::dock::Column<String>) {
+        snap(&mut column.width);
+        snap(&mut column.iconic_width);
+        for group in &mut column.groups {
+            snap(&mut group.height);
+            snap(&mut group.flyout_width);
+        }
+    }
+    // Iterative: a saved tree may be deep.
+    let mut stack: Vec<&mut Node<String>> = layout.root.iter_mut().collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Split { size, first, second, .. } => {
+                if let SplitSize::FixedFirst(v) | SplitSize::FixedSecond(v) = size
+                    && v.is_finite()
+                {
+                    *v = v.round();
+                }
+                stack.push(first);
+                stack.push(second);
+            }
+            Node::Dock { columns, .. } => columns.iter_mut().for_each(snap_column),
+            _ => {}
+        }
+    }
+    for window in &mut layout.floating {
+        snap_column(&mut window.column);
+    }
 }
 
 /// The Timeline plays only while it is in the workspace.
@@ -761,6 +803,7 @@ fn loaded(saved: &Value) -> Workspace {
     if predates_toolbar {
         migrate_toolbar(&mut workspace, saved.get("panels"));
     }
+    snap_sizes(&mut workspace.layout);
     workspace
 }
 

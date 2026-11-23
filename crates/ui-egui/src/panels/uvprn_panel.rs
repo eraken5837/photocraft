@@ -170,7 +170,8 @@ fn start(app: &mut PhotocraftApp) {
         let st = &mut app.ai.uvprn;
         st.running = true;
         st.error = None;
-        st.status = Some(format!("輸出中：{path}"));
+        let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+        st.status = Some(format!("輸出中：{name}"));
         st.rx = Some(rx);
         let job = move || {
             let mut s = photocraft_engine::Session::new();
@@ -212,9 +213,11 @@ fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 (None, None) => "無白墨".to_string(),
                 (a, b) => format!("白墨 W1：{}、W2：{}", a.unwrap_or("無"), b.unwrap_or("無")),
             };
+            // The file name only: the full path ran to three lines under the pinned button.
+            let path = v["path"].as_str().unwrap_or("");
+            let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
             st.status = Some(format!(
-                "完成：{}（{}×{} 點，{:.1} MB，{white}）",
-                v["path"].as_str().unwrap_or(""),
+                "完成：{name}（{}×{} 點，{:.1} MB，{white}）",
                 v["width_px"].as_u64().unwrap_or(0),
                 v["lines"].as_u64().unwrap_or(0),
                 mb
@@ -242,8 +245,15 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
         app.ai.uvprn.size = Some(mm);
         app.ai.uvprn.sized_for = Some(key);
     }
-    egui::ScrollArea::vertical().id_salt("uvprn_panel_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        ui.push_id("uvprn_panel_body", |ui| body(app, ui, doc.map(|d| d.0)));
+    let doc_mm = doc.map(|d| d.0);
+    // The print button and its result stay pinned under the settings: the panel's group is short by default, and the
+    // settings scroll above it.
+    egui::Panel::bottom("uvprn_panel_footer")
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4)))
+        .show(ui, |ui| ui.push_id("uvprn_panel_actions", |ui| actions(app, ui, doc_mm)));
+    // No minimum height: in a group shorter than the footer needs, the settings shrink rather than slide under it.
+    egui::ScrollArea::vertical().id_salt("uvprn_panel_scroll").auto_shrink([false, false]).min_scrolled_height(0.0).show(ui, |ui| {
+        ui.push_id("uvprn_panel_body", |ui| body(app, ui, doc_mm));
     });
 }
 
@@ -350,13 +360,17 @@ fn body(app: &mut PhotocraftApp, ui: &mut Ui, doc_mm: Option<(f64, f64)>) {
             st.density = DEFAULT_DENSITY;
         }
     });
+}
+
+/// The print button, the output size it will write and the last print's result.
+fn actions(app: &mut PhotocraftApp, ui: &mut Ui, doc_mm: Option<(f64, f64)>) {
+    let st = &app.ai.uvprn;
     if let Some((w, h)) = st.size {
-        let (_, xdpi, ydpi) = MODES[st.mode];
+        let (_, xdpi, ydpi) = MODES[st.mode.min(MODES.len() - 1)];
         let (wd, hd) = ((w / 25.4 * f64::from(xdpi)).round(), (h / 25.4 * f64::from(ydpi)).round());
         let bytes = 48.0 + ((wd as u64).div_ceil(32) * 4) as f64 * hd * 6.0;
         ui.small(format!("輸出 {wd}×{hd} 點，約 {:.1} MB", bytes / 1_048_576.0));
     }
-    ui.separator();
     let running = st.running;
     let has_doc = doc_mm.is_some();
     ui.horizontal(|ui| {
@@ -375,5 +389,64 @@ fn body(app: &mut PhotocraftApp, ui: &mut Ui, doc_mm: Option<(f64, f64)>) {
     }
     if let Some(e) = &st.error {
         ui.colored_label(Color32::from_rgb(235, 100, 90), e);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::vec2;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use crate::PhotocraftApp;
+
+    /// 輸出 PRN… stays on screen in a short group: it used to sit under every setting, out of view until the panel was
+    /// scrolled to its end (the Properties group is about 200 points tall by default).
+    #[test]
+    fn print_button_shows_without_scrolling() {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", serde_json::json!({"width": 64, "height": 48})).unwrap();
+        let app = PhotocraftApp::new(session, crate::Services::default());
+        PhotocraftApp::setup_context(app.ctx(), Default::default());
+        let ctx = app.ctx().clone();
+        let mut h = Harness::builder().allow_missing_glyphs().with_accessibility_check(false)
+            .with_context(ctx)
+            .with_size(vec2(300.0, 200.0))
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::panel(app, ui), app);
+        h.run_steps(3);
+        let button = h.get_by_label("輸出 PRN…").rect();
+        assert!(button.top() >= 0.0 && button.bottom() <= 200.0, "{button:?}");
+        // The output size it will write shows with it.
+        assert!(h.query_by_label_contains("約").is_some());
+    }
+
+    /// In a group shorter than the footer and a finished print's line need, the settings shrink: they used to keep a
+    /// minimum height and slide under the pinned button.
+    #[test]
+    fn settings_do_not_slide_under_the_footer() {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", serde_json::json!({"width": 64, "height": 48})).unwrap();
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
+        app.ai.uvprn.status = Some("完成：a.prn（5669×12499 點，50.9 MB，白墨 W1：W1、W2：無）".into());
+        PhotocraftApp::setup_context(app.ctx(), Default::default());
+        let ctx = app.ctx().clone();
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_context(ctx)
+            .with_size(vec2(300.0, 150.0))
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::panel(app, ui), app);
+        h.run_steps(3);
+        let footer = h.get_by_label_contains("約").rect().top();
+        // The settings' scroll area clips its shapes to its viewport: the shortest clip rect that starts at the top.
+        let viewport = h
+            .output()
+            .shapes
+            .iter()
+            .map(|shape| shape.clip_rect)
+            .filter(|clip| clip.top() < 20.0)
+            .min_by(|a, b| a.height().total_cmp(&b.height()))
+            .expect("the settings draw");
+        assert!(viewport.bottom() <= footer + 0.5, "the settings show down to {} under the footer at {footer}", viewport.bottom());
     }
 }

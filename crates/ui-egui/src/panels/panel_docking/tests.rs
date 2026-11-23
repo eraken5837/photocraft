@@ -268,11 +268,12 @@ fn ui_set_dock_fields_map_onto_the_workspace_atomically() {
     let ctx = app.ctx().clone();
     let ok = |app: &mut PhotocraftApp, params: Value| control_set(app, &ctx, params)["ok"] == true;
 
-    assert!(ok(&mut app, json!({"dockTabs": {"layers": 1}})));
+    // The Layers group is Layers, 圖片反推, Channels, Paths (`registry::LEGACY_GROUPS`).
+    assert!(ok(&mut app, json!({"dockTabs": {"layers": 2}})));
     assert!(is_front(&app, "channels"), "a tab index picks the panel of the group's one tab order");
     assert!(ok(&mut app, json!({"panels": {"layers": false}})));
     assert!(["layers", "channels", "paths"].iter().all(|panel| !is_shown(&app, panel)));
-    assert!(ok(&mut app, json!({"panels": {"layers": true}, "dockTabs": {"layers": 2}})), "a group opens and picks a tab in one request");
+    assert!(ok(&mut app, json!({"panels": {"layers": true}, "dockTabs": {"layers": 3}})), "a group opens and picks a tab in one request");
     assert!(is_front(&app, "paths"));
     assert!(ok(&mut app, json!({"dock": {"collapsed": ["color"]}})));
     assert!(minimized(&app, "color") && !minimized(&app, "properties"));
@@ -428,4 +429,30 @@ fn ui_set_toolbar_columns_sets_the_toolbar_columns_steps() {
         assert!(control_set(&mut app, &ctx, json!({"toolbarColumns": bad.clone()}))["ok"] != true, "{bad}");
         assert_eq!(saved(&app), before, "{bad}");
     }
+}
+
+/// A fractional dock width (a divider drag, `dockWidth`, an old save) is kept in whole points: a column at `261.37`
+/// laid every panel in it off egui's grid, and debug builds painted `Unaligned` over the Properties tab strip.
+#[test]
+fn dock_sizes_are_kept_in_whole_points() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    assert_eq!(control_set(&mut app, &ctx, json!({"dockWidth": 301.37}))["ok"], true);
+    let widths: Vec<f32> = end_columns(&app.ui.docking.layout).expect("the end dock").iter().filter_map(|column| column.width).collect();
+    assert!(!widths.is_empty(), "dockWidth sets a column width");
+    assert!(widths.iter().all(|w| w.fract() == 0.0), "{widths:?}");
+
+    // A saved layout with fractional sizes loads rounded.
+    let mut workspace = app.ui.docking.clone();
+    fn first_width(node: &mut Node<String>) -> Option<&mut Option<f32>> {
+        match node {
+            Node::Dock { side: DockEdge::End, columns, .. } => columns.iter_mut().find(|column| column.width.is_some()).map(|column| &mut column.width),
+            Node::Split { first, second, .. } => first_width(second).or_else(|| first_width(first)),
+            _ => None,
+        }
+    }
+    *first_width(workspace.layout.root.as_mut().unwrap()).unwrap() = Some(261.37);
+    load(&mut app, &json!({"docking": serde_json::to_value(&workspace).unwrap()}));
+    let loaded: Vec<f32> = end_columns(&app.ui.docking.layout).expect("the end dock").iter().filter_map(|column| column.width).collect();
+    assert!(loaded.contains(&261.0), "{loaded:?}");
 }

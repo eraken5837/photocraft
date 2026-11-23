@@ -51,7 +51,9 @@ pub fn trigger(app: &mut PhotocraftApp) {
         return;
     };
     if app.ai.health.is_none() {
-        app.ai.text_extract.error = Some("AI Worker 尚未就緒，請先在 AI 繪圖面板確認連線".into());
+        // Check again, so a worker that has started since answers the next click.
+        super::ai_panel::recheck_worker(app);
+        app.ai.text_extract.error = Some("AI Worker 未連線，已重新檢查；請稍候再試，或在「AI 繪圖」面板啟動 Worker".into());
         return;
     }
     let seq = app.ai.text_extract.seq.saturating_add(1);
