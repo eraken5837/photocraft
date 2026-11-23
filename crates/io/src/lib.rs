@@ -543,7 +543,8 @@ pub fn import_preflight(name: &str, bytes: &[u8]) -> ImportPreflight {
             | photocraft_formats::Format::Raw
             | photocraft_formats::Format::Svg
             | photocraft_formats::Format::Svgz
-            | photocraft_formats::Format::Pdf,
+            | photocraft_formats::Format::Pdf
+            | photocraft_formats::Format::Illustrator,
         ) => ImportPreflight::Unbounded,
         _ => ImportPreflight::Flat,
     }
@@ -607,6 +608,10 @@ pub struct ImportOptions {
     /// when edited or reopened, because the document format does not carry the font bytes. Off by
     /// default.
     pub pdf_editable: bool,
+    /// Asset-library place: keep one editable text layer per glyph when the embedded font is a
+    /// raw CFF subset or the layout cannot reproduce PDF spacing. Normal PDF import leaves this
+    /// off and still rasterises those pages.
+    pub pdf_placed_text: bool,
     /// Explicit one-shot authorization for imports that exceed the soft budget but fit within the hard budget.
     pub psd_high_memory_approved: bool,
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
@@ -625,6 +630,7 @@ impl Default for ImportOptions {
             pdf_dpi: 300.0,
             pdf_pages: None,
             pdf_editable: false,
+            pdf_placed_text: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
         }
@@ -1016,8 +1022,10 @@ fn import_stages(
             return svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth);
         }
         // PDF (craft-pdf, pure Rust). `.ai` files that start with `%PDF-` are PDFs and take this
-        // importer too; a recognized raster signature wins over a misleading `.pdf` suffix.
-        if photocraft_formats::detect(name, bytes) == Some(photocraft_formats::Format::Pdf) {
+        // importer too. Illustrator's own files are the same bytes plus `/AIPrivateData`, which
+        // the shared detector reports as Illustrator rather than PDF; a recognized raster
+        // signature still wins over a misleading `.pdf` suffix.
+        if bytes.starts_with(b"%PDF-") {
             return pdf_import::import(name, bytes, opts, ctl);
         }
         route(name, bytes)
@@ -1665,5 +1673,11 @@ mod tests {
         assert_eq!(import_preflight("illustration.ai", &bytes), ImportPreflight::Unbounded);
         let result = import("illustration.ai", &bytes).expect("an .ai starting with %PDF- takes the PDF importer");
         assert_eq!(result.document.artboards().len(), 1);
+        // A real Illustrator `.ai` is this PDF plus `/AIPrivateData`. That marker must not send
+        // the file to the flat image codec.
+        bytes.extend(b"\n/AIPrivateData\n");
+        assert_eq!(photocraft_formats::detect("illustration.ai", &bytes), Some(photocraft_formats::Format::Illustrator));
+        let marked = import("illustration.ai", &bytes).expect("an Illustrator PDF still uses the PDF importer");
+        assert_eq!(marked.document.artboards().len(), 1);
     }
 }

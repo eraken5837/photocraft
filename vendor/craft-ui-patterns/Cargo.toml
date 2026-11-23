@@ -1,0 +1,42 @@
+# Local copy of craft-libs crates/ui-patterns @ 18ffc07519b15f5ef39e752aa0f405261fec8ebb
+# patched for the PhotoCraft Image Size / Canvas Size layout (src/patterns/form_dialogs/sizing*).
+[package]
+name = "craft-ui-patterns"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/storytold/craft-libs"
+rust-version = "1.95"
+description = "Ready-made dialogs, presets, preferences and dock patterns of the craft UI library"
+
+[lib]
+# Every test lives in the `it` integration binary.
+test = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[features]
+default = []
+# `craft_ui::testing`.
+testing = ["craft-ui-panels/testing"]
+
+[dependencies]
+craft-ui-panels = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb" }
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb" }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb", features = ["egui"] }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb" }
+craft-ui-macros = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb" }
+egui = { version = "0.37", default-features = false }
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb", features = ["collate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `patterns::preferences::SettingsDocument` turns an app's settings struct into a draft table and back; `toml_edit` gives
+# the struct's field order, which a `toml::Table` sorts away.
+toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
+toml_edit = { version = "0.25", features = ["serde"] }
+# `patterns::form_dialogs::PdfExportDialog` edits `craft_pdf::settings::PdfSettings`.
+craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb", default-features = false }
+# `patterns::form_dialogs::Secret` zeroes its buffer on drop.
+zeroize = "1.9"

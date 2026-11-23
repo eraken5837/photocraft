@@ -24,6 +24,10 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A Move-way pick of a layer opens its groups only when the Move option says so (#11381).
     let reveal = crate::layer_reveal::take(app);
     let ctx = ui.ctx().clone();
+    super::ai_panel::generation_prompt_window(app, &ctx);
+    if !ui.is_sizing_pass() {
+        super::ai_panel::tick_reverse_prompt(app, &ctx);
+    }
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
     let Some(st) = app.session.active() else {

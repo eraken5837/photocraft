@@ -9,6 +9,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{
     CanvasExtension, CanvasSize, CanvasSizeResult, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, Resample,
+    Upscaler,
 };
 use craft::ui::runtime::env::{ColumnSize, Label, UnitKind};
 use serde_json::{Value, json};
@@ -57,6 +58,8 @@ fn resample_key(method: Resample) -> &'static str {
         Resample::NearestNeighbor => "nearest",
         Resample::Bilinear => "bilinear",
         Resample::Lanczos => "lanczos",
+        // An AI model enlarges the pixel layers; the rest (masks, type, shapes) resample with Lanczos.
+        Resample::Upscaler(_) => "lanczos",
         // The enum is non-exhaustive: a method added later falls back to the preference default.
         _ => "automatic",
     }
@@ -168,8 +171,29 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
         }
         let methods = if indexed { vec![Resample::Automatic, Resample::NearestNeighbor] } else { Vec::new() };
         let values = ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns);
+        // The picture beside the fields: the Navigator's thumbnail of the document.
+        let thumb = photocraft_compose::thumbnail_size(d, crate::canvas::NAVIGATOR_SIDE);
+        let ctx = app.ctx().clone();
+        let index = app.session.active_index();
+        let preview = index
+            .and_then(|i| crate::canvas::navigator_texture(app, &ctx, i))
+            .map(|id| egui::load::SizedTexture::new(id, egui::vec2(thumb.0 as f32, thumb.1 as f32)));
+        // The worker's AI models, read each pass: a refresh that lands while the dialog is open shows at once.
+        // Only for an RGB document, the one mode they take.
+        app.ai.ensure_upscalers();
+        let rgb = app.session.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb);
+        let upscalers = app.ai.upscalers.clone();
         app.framework.dialogs.open(HostedImageSize::new(values, move |values: Bind<'_, ImageSizeValues>| {
-            ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(image_bytes_per_pixel)
+            let choices: Vec<Upscaler> = if rgb {
+                upscalers.read().map(|list| list.iter().map(upscaler_choice).collect()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let dialog = ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(image_bytes_per_pixel).upscalers(choices);
+            match preview {
+                Some(texture) => dialog.preview(texture),
+                None => dialog,
+            }
         }))
     } else {
         let values =
@@ -180,6 +204,18 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     };
     seed(app, id, command == IMAGE_COMMAND, params);
     Some(id)
+}
+
+/// The Resample list's entry for one of the worker's AI models: its group heading is the use it suits, with the
+/// tier (first choice or alternative) after the name.
+fn upscaler_choice(u: &crate::ai_client::AiUpscalerEntry) -> Upscaler {
+    let name = if u.tier.is_empty() { u.display_name.clone() } else { format!("{}（{}）", u.display_name, u.tier) };
+    Upscaler {
+        name: Label::from(name),
+        group: Label::from(u.category.clone()),
+        description: Label::from(u.description.clone()),
+        ready: u.ready,
+    }
 }
 
 /// Sets the recorded fields of `params` on the dialog `id`. A value the dialog refuses leaves the opening one.
@@ -218,9 +254,25 @@ fn answer_held(app: &mut PhotocraftApp) {
 }
 
 /// Runs the answer of Image Size or Canvas Size, when one finished this pass.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    app.ai.poll_bg(ctx);
+    ai_upscale::tick(app, ctx);
     answer_held(app);
     if let Some(result) = app.framework.dialogs.take::<HostedImageSize>() {
+        // An AI model runs in the background and applies when it is done; Record Again and a paused action step
+        // record the step instead, with Lanczos.
+        let id = dialog_id(HostedImageSize::KEY);
+        let plain = !crate::actions::record_again::owns_dialog(app, id) && crate::actions::token_of(app, id).is_none();
+        if let (DialogResult::Ok(r), true) = (&result, plain)
+            && let Some(Resample::Upscaler(index)) = r.resample
+        {
+            let params = image_params(app, r);
+            if let Err(e) = ai_upscale::start(app, index, params) {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+            return;
+        }
         let params = match result {
             DialogResult::Ok(r) => Some(image_params(app, &r)),
             _ => None,
@@ -247,6 +299,8 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         "height": r.size.height,
         "resolution": resolution,
         "resample": r.resample.map_or("none", resample_key),
+        "scaleStyles": r.scale_styles,
+        "noiseReduction": r.noise_reduction,
     })
 }
 
@@ -303,6 +357,9 @@ fn finish(app: &mut PhotocraftApp, id: DialogId, command: &str, params: Option<V
         }
     }
 }
+
+mod ai_upscale;
+pub(crate) use ai_upscale::UpscaleJob;
 
 #[cfg(test)]
 mod tests;

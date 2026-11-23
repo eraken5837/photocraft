@@ -119,7 +119,9 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         crate::frame_tool::properties(app, ui, layer);
     } else {
         // Transform, Align, the kind's sections and Quick Actions.
+        crate::panels::ai_panel::draw_generation_prompt_in_properties(app, ui, layer);
         crate::layer_props_ui::properties(app, ui, layer);
+        crate::panels::ai_panel::draw_layer_reverse_record_in_properties(app, ui, layer.id, &layer.name);
     }
 }
 

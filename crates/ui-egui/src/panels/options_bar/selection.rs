@@ -290,6 +290,13 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let result = app.run("select.subject", serde_json::json!({}));
         crate::retouch_ui::report_smart_result(app, result, tl!("No subject found — try Object Selection or the Lasso"));
     }
+    let has_selection = app.session.active().is_some_and(|st| st.doc.selection.is_some());
+    let can_reverse = has_selection && !app.ai.reverse_running;
+    let reverse = Button::new("反推圖片").enabled(can_reverse).show(ui);
+    if clicked(&reverse.response) {
+        crate::panels::ai_panel::trigger_reverse_selection(app);
+    }
+    crate::panels::ai_panel::masked_generation_button(app, ui);
     select_and_mask(ui);
 }
 

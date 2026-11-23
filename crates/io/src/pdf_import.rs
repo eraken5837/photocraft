@@ -153,7 +153,7 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
         let rect = Rect::new(x as i32, 0, (x + width) as i32, height as i32);
         #[cfg(feature = "pdf-editable")]
         if opts.pdf_editable {
-            match crate::pdf_editable::page(page, rect, ctl) {
+            match crate::pdf_editable::page(page, rect, ctl, opts.pdf_placed_text) {
                 Ok(layers) => {
                     if layers.iter().any(|layer| matches!(&layer.content, LayerContent::Text(_))) {
                         editable_text = true;

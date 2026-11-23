@@ -424,6 +424,12 @@ impl LayerTree for PhotoLayers<'_> {
         let mut styles = vec![Entry::new(String::new(), tl!("Blending Options…").to_string()), Entry::separator()];
         styles.extend(crate::layer_style::KINDS.iter().map(|&(kind, label)| Entry::new(kind.to_string(), format!("{}…", tl!(label)))));
         footer.style_menu = styles;
+        footer.ai_enabled = super::ai_panel::quick_generate_enabled(self.app);
+        footer.ai_label = if self.doc().selection.is_some() {
+            "AI 生圖（有選取範圍時請使用遮罩生圖）".to_string()
+        } else {
+            "AI 生圖（依目前顯示的圖層與版面尺寸生成至新圖層）".to_string()
+        };
         footer
     }
 
@@ -611,6 +617,9 @@ pub(crate) fn row_menu(tree: &PhotoLayers<'_>, target: &MenuTarget<LayerId>) -> 
             let mut out = commands(crate::layer_menu_ui::entries(l, target.on_selection, has_selection), target.on_selection);
             out.push(Entry::separator());
             out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+            if super::ai_panel::generation_prompt(l).is_some() {
+                out.push(Entry::new("layersPanel:generationPrompt".to_string(), "生圖提示詞…".to_string()));
+            }
             out
         }
         MenuKind::None => Vec::new(),

@@ -1,0 +1,54 @@
+# Local copy of craft-libs crates/font-manager @ 18ffc07519b15f5ef39e752aa0f405261fec8ebb
+# patched so clicking a filtered FontPicker row (label or Sample thumbnail) commits the chosen family.
+[package]
+name = "craft-font-manager"
+description = "Craft Font Manager as a library: search and filters over the font indexes (Google Fonts, Noto, user-added sources), installed fonts by family, the font store interface, and the egui panel the launcher and the standalone app show."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+
+[lib]
+# Every test lives in the `it` integration binary, so `cargo test` builds the library once.
+test = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[features]
+default = []
+# `FontsPanel`: the whole interface as one egui panel (it builds for the web too), with the picker, the Glyphs panel, the axis sliders and the
+# Missing Fonts dialog.
+ui = ["dep:craft-behavior", "dep:craft-theme", "dep:egui", "dep:craft-ui", "dep:craft-host", "dep:serde", "dep:log"]
+# The widgets' stories and trials (`tests/it`).
+screen-testing = ["ui", "craft-ui/testing", "dep:epaint_default_fonts", "egui/default_fonts"]
+
+[dependencies]
+craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb" }
+# The pinned built-in indexes compiled in, for browsing offline.
+craft-font-store = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb", features = ["bundled-index"] }
+egui = { version = "0.37", default-features = false, optional = true }
+# The story's installed faces.
+epaint_default_fonts = { version = "0.37", optional = true }
+# A host that wants installed fonts for characters its interface faces lack (language names in
+# their own scripts in the language filter) enables craft-ui's `system_fonts` itself.
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb", optional = true }
+# The Host: settings section, jobs and interface language.
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb", optional = true }
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb", optional = true }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "18ffc07519b15f5ef39e752aa0f405261fec8ebb", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+log = { version = "0.4", optional = true }
+# Variation axes and named instances of a face (`axes`), on every feature set.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+craft-font-manager = { path = ".", features = ["screen-testing"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false
+required-features = ["screen-testing"]

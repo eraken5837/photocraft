@@ -366,9 +366,16 @@ fn object_edge<'a>(canvas: Rect, p: &Value, region: Option<&'a Region>) -> Optio
 
 /// `select.object` with `"point"`: the Object Finder's object under the point (cached).
 fn object_at_point(s: &mut Session, p: &Value, (x, y): (f32, f32)) -> Result<Value> {
-    let all_layers = b(p, "sampleAllLayers", false);
+    let mut all_layers = b(p, "sampleAllLayers", false);
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    check_sampled_pixels(&d.doc, d.active_layer, all_layers, Rect::from_xywh(x.floor() as i32, y.floor() as i32, 1, 1))?;
+    let pt_rect = Rect::from_xywh(x.floor() as i32, y.floor() as i32, 1, 1);
+    if !all_layers
+        && empty_sampled_area(&d.doc, d.active_layer, false, pt_rect).is_some()
+        && empty_sampled_area(&d.doc, None, true, pt_rect).is_none()
+    {
+        all_layers = true;
+    }
+    check_sampled_pixels(&d.doc, d.active_layer, all_layers, pt_rect)?;
     let target = sampled_target(&d.doc, d.active_layer, all_layers);
     let canvas = d.doc.bounds();
     let region = match s.object_finder.lookup(&d.doc, target, x, y) {
@@ -417,11 +424,25 @@ fn object_selection(s: &mut Session, p: &Value) -> Result<Value> {
         return object_at_point(s, p, pt);
     }
     let rect = rect_param(p).ok_or_else(|| bad("select.object", "needs \"rect\": [x, y, w, h] or \"point\": [x, y]"))?;
-    let all_layers = b(p, "sampleAllLayers", false);
+    let mut all_layers = b(p, "sampleAllLayers", false);
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    if !all_layers
+        && empty_sampled_area(&d.doc, d.active_layer, false, rect).is_some()
+        && empty_sampled_area(&d.doc, None, true, rect).is_none()
+    {
+        // Auto-sample composite when the active layer has no pixels in `rect` (e.g. a previously extracted reverse-prompt layer is selected).
+        all_layers = true;
+    }
     check_sampled_pixels(&d.doc, d.active_layer, all_layers, rect)?;
     let canvas = d.doc.bounds();
-    let found = with_sampler(s, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, 160_000))?;
+    let found = with_sampler(s, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, 160_000))?.or_else(|| {
+        let bbox = rect.intersect(&canvas);
+        if bbox.width() < 2 || bbox.height() < 2 {
+            return None;
+        }
+        let n = (bbox.width() as usize).saturating_mul(bbox.height() as usize);
+        Some(Region { bbox, mask: vec![255; n] })
+    });
     apply(s, "Object Selection", object_edge(canvas, p, found.as_ref()).as_deref(), mode(p, "replace"))
 }
 

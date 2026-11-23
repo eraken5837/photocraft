@@ -25,6 +25,7 @@ macro_rules! tl {
     };
 }
 mod brush_mode_menu;
+pub mod ai_client;
 pub mod canvas;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
@@ -676,6 +677,8 @@ pub struct PhotocraftApp {
     pub(crate) tiff_remembered: tiff_options_ui::Remembered,
     /// Pen pressure/tilt from the platform (see `stylus`).
     pub stylus: stylus::Stylus,
+    /// Local AI generation & editing panel state (`panels::ai_panel`).
+    pub(crate) ai: panels::ai_panel::AiPanelState,
     /// Run long commands and file opens as background jobs with progress and Cancel (#210; see
     /// `jobs_ui`). The desktop app turns it on; off (the default), everything runs inline as
     /// before, which tests and scripts rely on.

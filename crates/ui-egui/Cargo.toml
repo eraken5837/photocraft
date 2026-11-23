@@ -38,7 +38,7 @@ craft-psd = { workspace = true }
 # here so this crate builds on its own (`cargo test -p photocraft-ui-egui`) and in the browser build.
 egui = { workspace = true, features = ["serde"] }
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
-eframe = { workspace = true, features = ["wgpu", "accesskit", "clipboard"] }
+eframe = { workspace = true, features = ["wgpu", "clipboard"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # The tables of craft-host's `SectionStore` (`app/framework.rs`); already linked through craft-host.
@@ -54,6 +54,8 @@ craft = { workspace = true, features = ["dialogs", "update", "automation-agents"
 rayon = { workspace = true }
 # Safe native UI-language APIs (Windows/macOS); no subprocess or web dependency.
 sys-locale = "=0.3.2"
+# `.cclibs` is a ZIP. Desktop only: the archive crate pulls OS-specific crates.
+zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
 
 # Installed RAM for the GPU memory budget (`gpu_canvas::physical_memory`) and the user's decimal
 # symbol (`i18n::decimal_separator`, a registry read): the safe binding the desktop app already

@@ -6,17 +6,21 @@ use super::{
 impl PhotocraftApp {
     /// Run an engine command, reporting errors in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        trace_command(id, &params, "start", None);
         let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
             self.ui.status = error.clone();
             self.ui.status_error = true;
+            trace_command(id, &params, "err", Some(&error));
             return Err(error);
         }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
+            trace_command(id, &params, if result.is_ok() { "ok" } else { "err" }, result.as_ref().err().map(String::as_str));
             return result;
         }
         if let Some(result) = mask_trash_prompt::intercept(self, id, &params) {
+            trace_command(id, &params, if result.is_ok() { "ok" } else { "err" }, result.as_ref().err().map(String::as_str));
             return result;
         }
         // Automation input also gates every step a command runs on its behalf (`actions.play`).
@@ -48,6 +52,7 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
+        trace_command(id, &Value::Null, if result.is_ok() { "ok" } else { "err" }, result.as_ref().err().map(String::as_str));
         result
     }
 
@@ -420,3 +425,34 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.hideSelection",
     "layer.layerMask.fromTransparency",
 ];
+
+/// Append every command invocation (before and after execution) to `logs/command_trace.jsonl`
+/// and the main app log for post-mortem crash debugging.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn trace_command(id: &str, params: &Value, phase: &str, error: Option<&str>) {
+    use std::io::Write;
+    let ts = chrono::Utc::now().to_rfc3339();
+    let line = json!({
+        "ts": ts,
+        "phase": phase,
+        "cmd": id,
+        "params": params,
+        "error": error,
+    });
+    if let Some(err) = error {
+        log::warn!("cmd [{phase}] {id} err={err}");
+    } else {
+        log::info!("cmd [{phase}] {id}");
+    }
+    let root = crate::ai_client::ai_root_dir();
+    let log_dir = std::path::PathBuf::from(root).join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let path = log_dir.join("command_trace.jsonl");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn trace_command(_id: &str, _params: &Value, _phase: &str, _error: Option<&str>) {}

@@ -1,7 +1,7 @@
 //! The Retouch options bar's selection family: Quick Selection and Object Selection.
 
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Show as _, clicked};
+use craft::ui::contract::{Props as _, Show as _, clicked};
 use craft::ui::display::Divider;
 use craft::ui::text::RangeAlert;
 use serde_json::json;
@@ -26,11 +26,17 @@ pub(super) fn quick_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
     hint(ui, crate::i18n::fmt(tl!("{key} to subtract"), &[("key", &crate::shortcuts::pretty("Alt"))]));
     Divider::vertical().show(ui);
     select_subject(ui, app, tl!("No subject found — try Object Selection or the Lasso"));
+    let has_selection = app.session.active().is_some_and(|st| st.doc.selection.is_some());
+    let can_reverse = has_selection && !app.ai.reverse_running;
+    if clicked(&Button::new("反推圖片").enabled(can_reverse).show(ui)) {
+        crate::panels::ai_panel::trigger_reverse_selection(app);
+    }
+    crate::panels::ai_panel::masked_generation_button(app, ui);
     None
 }
 
-/// Object Selection's options: the selection operation (#12853), Object Finder, Sample All Layers
-/// and Hard Edge.
+/// Object Selection's options: the selection operation (#12853), Object Finder, Sample All Layers,
+/// Hard Edge, Select Subject, and the explicit Reverse-Prompt Image button to its right.
 pub(super) fn object_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     crate::panels::options_bar::selection::operation_segments(app, ui, true);
     Divider::vertical().show(ui);
@@ -41,5 +47,11 @@ pub(super) fn object_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Op
     hint(ui, tl!("Drag a rectangle around the object"));
     Divider::vertical().show(ui);
     select_subject(ui, app, tl!("No subject found — try a rectangle around the object"));
+    let has_selection = app.session.active().is_some_and(|st| st.doc.selection.is_some());
+    let can_reverse = has_selection && !app.ai.reverse_running;
+    if clicked(&Button::new("反推圖片").enabled(can_reverse).show(ui)) {
+        crate::panels::ai_panel::trigger_reverse_selection(app);
+    }
+    crate::panels::ai_panel::masked_generation_button(app, ui);
     None
 }

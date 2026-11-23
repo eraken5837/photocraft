@@ -119,6 +119,8 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
     PanelEntry { heights: Some(PROPERTIES_HEIGHTS), ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel) },
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
+    panel("ai", || "AI 繪圖".to_string(), "sparkles", LEAST, super::ai_panel::panel),
+    panel("uvPrint", || "UV 輸出".to_string(), "droplet", LEAST, super::uvprn_panel::panel),
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
         ..panel(
@@ -170,6 +172,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::layers_panel_ui::run_fired,
         ..panel("layers", || tl!("Layers").to_string(), "layers", 110.0, super::layers::layers)
     },
+    panel("reversePrompt", || "圖片反推".to_string(), "text_cursor", 110.0, super::ai_panel::reverse_panel),
     PanelEntry {
         rows: super::channels_panel::panel_rows,
         states: super::channels_panel::command_states,
@@ -283,11 +286,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 /// of icons.
 pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
     ("color", &["color", "swatches", "gradients", "patterns"]),
-    ("properties", &["properties", "adjustments"]),
+    ("properties", &["properties", "adjustments", "ai", "uvPrint"]),
     ("character", &["character", "paragraph"]),
     ("navigator", &["navigator", "histogram", "info"]),
     ("history", &["history", "actions", "layerComps"]),
-    ("layers", &["layers", "channels", "paths"]),
+    ("layers", &["layers", "reversePrompt", "channels", "paths"]),
     ("brushes", &["brushes"]),
 ];
 

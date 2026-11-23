@@ -73,7 +73,7 @@ pub enum EditableError {
 /// `Page::render_dimensions()` (CropBox, rotation and UserUnit already applied), so a point maps
 /// to `rect` by the per-axis scale `rect.size / render_dimensions`. Nothing here re-applies the
 /// CropBox offset or rotation.
-pub fn page(page: &Page<'_>, rect: Rect, ctl: &Interrupt) -> Result<Vec<Layer>, EditableError> {
+pub fn page(page: &Page<'_>, rect: Rect, ctl: &Interrupt, keep_placed_text: bool) -> Result<Vec<Layer>, EditableError> {
     ctl.check().map_err(|_| EditableError::Cancelled)?;
     let (width_pt, height_pt) = page.render_dimensions();
     if !width_pt.is_finite() || !height_pt.is_finite() || width_pt <= 0.0 || height_pt <= 0.0 {
@@ -161,8 +161,8 @@ pub fn page(page: &Page<'_>, rect: Rect, ctl: &Interrupt) -> Result<Vec<Layer>, 
         return Err(EditableError::Unsupported(reason));
     }
     pair_fake_bold(&mut device.glyphs, device.strokes, ctl)?;
-    let families = register_fonts(&device.fonts)?;
-    let texts = text_layers(&device.glyphs, &families, device.dpi, ctl)?;
+    let families = register_fonts(&device.fonts, keep_placed_text)?;
+    let texts = text_layers(&device.glyphs, &families, device.dpi, ctl, keep_placed_text)?;
     if device.layers.len().saturating_add(texts.len()) > MAX_LAYERS {
         return Err(EditableError::Unsupported("too many objects"));
     }
@@ -233,6 +233,7 @@ fn text_layers(
     families: &std::collections::HashMap<u128, String>,
     dpi: f64,
     ctl: &Interrupt,
+    keep_placed_text: bool,
 ) -> Result<Vec<(usize, Layer)>, EditableError> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -285,13 +286,36 @@ fn text_layers(
                 // preserve TJ, character spacing, or explicitly positioned glyphs. Keep a run
                 // editable only if the actual text layout reproduces every recorded origin.
                 let clusters: std::collections::HashMap<_, _> = layout.clusters.iter().map(|c| (c.range.start, c)).collect();
-                for (offset, expected) in positions {
-                    let cluster = clusters.get(&offset);
+                let mut positioned = true;
+                for (offset, expected) in &positions {
+                    let cluster = clusters.get(offset);
                     let actual =
                         cluster.and_then(|c| layout.lines.get(c.line).map(|line| text.transform.apply(Point::new(f64::from(c.x), f64::from(line.baseline)))));
                     if actual.is_none_or(|at| (at.x - expected.x).abs() > 0.5 || (at.y - expected.y).abs() > 0.5) {
+                        positioned = false;
+                        break;
+                    }
+                }
+                if !positioned {
+                    if !keep_placed_text {
                         return Err(EditableError::Unsupported("text positioning"));
                     }
+                    // One layer per glyph: the string stays editable and each character can be
+                    // shown or hidden, at the origin the PDF drew it.
+                    for glyph in &glyphs[start..i] {
+                        if !has_ink(&glyph.text) {
+                            continue;
+                        }
+                        if out.len() >= MAX_LAYERS {
+                            return Err(EditableError::Unsupported("too many text objects"));
+                        }
+                        let glyph_family = families.get(&glyph.font.key).cloned().unwrap_or_else(|| glyph.font.family.clone());
+                        out.push((glyph.order, text_layer(glyph.text.clone(), glyph, out.len(), &glyph_family)));
+                    }
+                    if i == start {
+                        i += 1;
+                    }
+                    continue;
                 }
             }
             out.push((first.order, layer));
@@ -352,9 +376,31 @@ fn text_layer(text: String, run: &GlyphRun, number: usize, family: &str) -> Laye
     Layer::new(format!("Text {}", number + 1), LayerContent::Text(layer))
 }
 
+/// An installed face that can draw the Traditional Chinese in library templates.
+fn placed_text_family(engine: &mut photocraft_text::TextEngine) -> String {
+    const NAMES: &[&str] = &[
+        "Microsoft JhengHei",
+        "Microsoft JhengHei UI",
+        "PMingLiU",
+        "MingLiU",
+        "Noto Sans CJK TC",
+        "Noto Sans Mono CJK TC",
+        "Source Han Sans TC",
+        "Microsoft YaHei",
+        "SimSun",
+        "Noto Sans CJK SC",
+    ];
+    for name in NAMES {
+        if engine.has_family(name) {
+            return (*name).to_string();
+        }
+    }
+    "Microsoft JhengHei".to_string()
+}
+
 /// Registers each embedded face with the shared engine under its content-keyed family and returns
 /// the family each font key must use.
-fn register_fonts(fonts: &[(u128, String, String, FontData)]) -> Result<std::collections::HashMap<u128, String>, EditableError> {
+fn register_fonts(fonts: &[(u128, String, String, FontData)], keep_placed_text: bool) -> Result<std::collections::HashMap<u128, String>, EditableError> {
     let shared = photocraft_text::shared();
     let mut families = std::collections::HashMap::new();
     for (key, postscript, derived, data) in fonts {
@@ -375,6 +421,12 @@ fn register_fonts(fonts: &[(u128, String, String, FontData)]) -> Result<std::col
             } else {
                 let names = engine.register_font_data_as(bytes, &alias);
                 if names.is_empty() && !engine.has_family(&alias) {
+                    // Illustrator library items embed raw CFF subsets. A placed asset still
+                    // becomes editable text, drawn with an installed CJK face.
+                    if keep_placed_text {
+                        families.insert(*key, placed_text_family(&mut engine));
+                        continue;
+                    }
                     return Err(EditableError::Unsupported("a font could not be registered"));
                 }
                 names.first().cloned().unwrap_or(alias)
@@ -1797,6 +1849,37 @@ mod tests {
         assert_eq!(cached, one_cache * 2);
         assert!(layers.iter().all(|l| matches!(&l.content, LayerContent::Text(t) if t.cache.is_some())));
     }
+
+    fn count_kinds(layers: &[Layer], text: &mut usize, shape: &mut usize) {
+        for layer in layers {
+            match &layer.content {
+                LayerContent::Text(_) => *text += 1,
+                LayerContent::Shape(_) => *shape += 1,
+                LayerContent::Group(group) => count_kinds(&group.children, text, shape),
+                _ => {}
+            }
+        }
+    }
+
+    /// Local check for a converted Illustrator library item. Skips when the file is not on disk.
+    #[test]
+    fn a_library_illustrator_file_keeps_text_layers() {
+        let path = std::path::Path::new(
+            r"C:\Users\erake\AppData\Roaming\Photocraft\AssetLibrary\lib-0487cef85752ce02\el-d2a470d228f878c4.ai",
+        );
+        if !path.is_file() {
+            return;
+        }
+        let bytes = std::fs::read(path).expect("read library ai");
+        let options = ImportOptions { pdf_dpi: 72.0, pdf_editable: true, pdf_placed_text: true, ..ImportOptions::default() };
+        let imported = import_with_options_and_interrupt("el.ai", &bytes, &options, &Interrupt::NONE).expect("import");
+        let mut text = 0;
+        let mut shape = 0;
+        count_kinds(&imported.document.layers, &mut text, &mut shape);
+        assert!(text > 0, "text layers missing; shapes {shape}; warnings {:?}", imported.warnings);
+        assert!(imported.document.layers.iter().any(|layer| layer.visible), "layers must start visible so the eye can hide them");
+    }
+
     #[test]
     fn thick_text_outlines_are_not_fake_bold() {
         let bytes = text_pdf("BT /F1 24 Tf 1 0 0 rg 1 0 0 RG 5 w 2 Tr 20 50 Td (Hi) Tj ET");

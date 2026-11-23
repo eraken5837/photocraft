@@ -531,6 +531,16 @@ fn canvas_controls(
     crate::cam_transform::show(app, ui, rect);
     super::transform_controls::show(app, ui, rect, session_box_shown);
     crate::move_box::show(app, ui, rect);
+    if app.ui.tool == crate::state::Tool::ObjectSelection
+        && let Some(press) = app.canvas_tools.retouch.press()
+        && press.tool == crate::state::Tool::ObjectSelection
+    {
+        let last = app.canvas_tools.retouch.last_point();
+        let box_rect = Rect64::from_points(Point::new(press.start[0], press.start[1]), Point::new(last[0], last[1]));
+        if box_rect.width() >= 1.0 || box_rect.height() >= 1.0 {
+            craft::ui::canvas_controls::Marquee::rect(tl!("Object Selection"), box_rect).show_at(ui, rect);
+        }
+    }
     crate::move_hover::show(app, ui, rect, pointer);
     crate::move_distance::show(app, ui, rect, pointer);
     crate::artboard_tool::show_overlay(app, ui, rect);

@@ -426,6 +426,13 @@ impl PlaceInput {
         let mut opts = crate::jobs::import_options(prefs);
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
+        // Asset-library Illustrator files are PDF pages. Editable import keeps text and shape
+        // layers (at 72 dpi, one pixel per point) instead of a flattened picture.
+        if p.get("editable").and_then(Value::as_bool) == Some(true) {
+            opts.pdf_editable = true;
+            opts.pdf_placed_text = true;
+            opts.pdf_dpi = 72.0;
+        }
         Ok(Self {
             name: name.to_string(),
             canvas,

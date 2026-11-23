@@ -528,6 +528,7 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
                 None => actions.push((cmd.into(), json!({}))),
             }
         }
+        LayersFooterAction::AiGenerate => super::ai_panel::quick_generate(app),
         LayersFooterAction::Adjustment(id) => actions.push((id, json!({}))),
         LayersFooterAction::Style(kind) => {
             crate::layer_style::open(app, (!kind.is_empty()).then_some(kind.as_str()));
@@ -560,6 +561,12 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         return;
     }
     let Some(id) = layer else { return };
+    if command == "layersPanel:generationPrompt" {
+        if let Some(prompt) = app.session.active().and_then(|st| st.doc.layer(id)).and_then(super::ai_panel::generation_prompt) {
+            super::ai_panel::show_generation_prompt(app, prompt);
+        }
+        return;
+    }
     if command == layers_tree::SELECT_PIXELS {
         actions.push(("select.loadSelection".into(), layers_tree::select_pixels(id)));
     } else if let Some(operation) = command.strip_prefix(layers_tree::LOAD_MASK) {

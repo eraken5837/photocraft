@@ -15,7 +15,7 @@ use web_time::Instant;
 use super::open::{PLACE_EMBEDDED, PlaceFile, PlaceInput, Prepared};
 use super::paths::{file_name, read_file, stem};
 use super::{
-    Affine, Arc, Document, EngineError, LayerContent, Resample, Result, SmartObject, SmartSource, Value, check_flattenable, f64_param, flattened_checked,
+    Affine, Arc, Document, EngineError, Layer, LayerContent, Resample, Result, SmartObject, SmartSource, Value, check_flattenable, f64_param, flattened_checked,
     resize_surface, translate_surface,
 };
 use crate::jobs::{JobCtx, StepWork};
@@ -57,6 +57,8 @@ enum Stage {
     /// The pixels in place (none for a frame's image, which renders from its source), to wrap in
     /// a layer.
     Finish(Option<Surface>),
+    /// An editable PDF/Illustrator page: text and shape layers, not a flattened picture.
+    FinishLayers(Document),
     Spent,
 }
 
@@ -124,6 +126,7 @@ impl PlaceSteps {
                 };
             }
             Stage::Finish(px) => return self.finish(px, ctx).map(Some),
+            Stage::FinishLayers(doc) => return self.finish_layers(doc).map(Some),
             Stage::Spent => return Err(EngineError::Other("internal error: the place was already prepared".into())),
         }
         Ok(None)
@@ -192,6 +195,12 @@ impl PlaceSteps {
         // memory budget; resampling it to the frame's size first would allocate that surface twice.
         if self.input.frame.is_some() {
             self.stage = Stage::Finish(None);
+            return Ok(());
+        }
+        // Editable import already produced text and shape layers. Flattening them would remove
+        // the text and the per-layer visibility the asset library place is asked to keep.
+        if self.input.opts.pdf_editable && tree_has_text_or_shape(&src.layers) {
+            self.stage = Stage::FinishLayers(src);
             return Ok(());
         }
         ctx.progress(0.6, "Flattening");
@@ -282,6 +291,100 @@ impl PlaceSteps {
             smart,
             frame: input.frame.as_ref().map(|(id, _)| *id),
         })
+    }
+
+    /// Inserts the imported text and shape layers as one group, moved onto the canvas.
+    fn finish_layers(&mut self, doc: Document) -> Result<Prepared> {
+        let Plan { w, h, scale, dx, dy } = self.plan;
+        let placement = Affine { m: [scale, 0.0, 0.0, scale, dx, dy] };
+        let (cw, ch) = self.input.canvas;
+        let clip = Rect::new(0, 0, cw.round() as i32, ch.round() as i32);
+        let dpi = doc.resolution_dpi;
+        let fmt = self.input.fmt;
+        let mut children = Vec::new();
+        for layer in doc.layers {
+            match layer.content {
+                LayerContent::Group(mut group) => {
+                    group.artboard = None;
+                    map_placed(&mut group.children, &placement, scale, dpi, fmt, clip);
+                    children.append(&mut group.children);
+                }
+                _ => {
+                    let mut layer = layer;
+                    map_placed(std::slice::from_mut(&mut layer), &placement, scale, dpi, fmt, clip);
+                    children.push(layer);
+                }
+            }
+        }
+        if children.is_empty() {
+            return Err(EngineError::Other(format!("{}: the file had no editable layers", self.input.name)));
+        }
+        let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| placement.apply(photocraft_geom::Point::new(x, y)));
+        let bounds = [
+            corners.iter().map(|q| q.x).fold(f64::INFINITY, f64::min),
+            corners.iter().map(|q| q.y).fold(f64::INFINITY, f64::min),
+            corners.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max),
+            corners.iter().map(|q| q.y).fold(f64::NEG_INFINITY, f64::max),
+        ];
+        Ok(Prepared {
+            warnings: std::mem::take(&mut self.warnings),
+            content: LayerContent::Group(photocraft_doc::Group { children, expanded: true, artboard: None, frame_stroke: None }),
+            layer_name: stem(&self.input.name),
+            label: PLACE_EMBEDDED,
+            scale,
+            bounds,
+            smart: false,
+            frame: None,
+        })
+    }
+}
+
+/// Whether the imported page kept text or shape layers (a raster fallback has neither).
+fn tree_has_text_or_shape(layers: &[Layer]) -> bool {
+    layers.iter().any(|layer| match &layer.content {
+        LayerContent::Text(_) | LayerContent::Shape(_) => true,
+        LayerContent::Group(group) => tree_has_text_or_shape(&group.children),
+        _ => false,
+    })
+}
+
+/// Moves text, shapes and nested groups by the placement. Text caches are translated with the
+/// glyphs when the scale is 1, and redrawn when it is not. Shape caches are redrawn from the path.
+fn map_placed(layers: &mut [Layer], placement: &Affine, scale: f64, dpi: f32, fmt: photocraft_color::PixelFormat, clip: Rect) {
+    let (dx, dy) = (placement.m[4] as i32, placement.m[5] as i32);
+    let translate_only = (scale - 1.0).abs() <= 1e-9;
+    for layer in layers {
+        if let Some(mask) = layer.vector_mask.as_mut() {
+            mask.path = mask.path.transform(placement);
+        }
+        match &mut layer.content {
+            LayerContent::Text(text) => {
+                text.transform = placement.mul(&text.transform);
+                if translate_only {
+                    if let Some(cache) = text.cache.take() {
+                        text.cache = Some(translate_surface(&cache, dx, dy));
+                    }
+                } else {
+                    crate::type_cmds::refresh_at(dpi, fmt, text);
+                }
+            }
+            LayerContent::Shape(shape) => {
+                shape.path = shape.path.transform(placement);
+                if !translate_only && let Some(stroke) = &mut shape.stroke {
+                    stroke.width = (f64::from(stroke.width) * scale) as f32;
+                }
+                shape.cache = Some(photocraft_vector::render_shape(shape, fmt, clip));
+            }
+            LayerContent::Group(group) => {
+                group.artboard = None;
+                map_placed(&mut group.children, placement, scale, dpi, fmt, clip);
+            }
+            LayerContent::Raster(px) if translate_only => {
+                let moved = translate_surface(px, dx, dy);
+                *px = moved;
+            }
+            _ => {}
+        }
     }
 }
 

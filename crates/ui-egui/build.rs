@@ -42,7 +42,9 @@ fn craft_i18n() -> String {
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
     let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
-    let entries = match std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()) {
+    let bundled = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../craft-i18n");
+    let entries = match std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty())
+        .or_else(|| bundled.join("locales").is_dir().then(|| bundled.into_os_string())) {
         // Not canonicalized: on Windows that gives `\\?\C:\…`, which `include_str!` can't read.
         Some(dir) => match locales(&std::path::PathBuf::from(dir).join("locales")) {
             Ok(entries) => entries,

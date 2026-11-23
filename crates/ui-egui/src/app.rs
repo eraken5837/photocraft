@@ -221,6 +221,7 @@ impl PhotocraftApp {
             autosave: craft::platform::autosave::Autosave::new(None),
             // The feed the runtime was installed with: each pointer the canvas takes carries the pen's reading.
             stylus: stylus::Stylus::over(pen_feed),
+            ai: panels::ai_panel::AiPanelState::new(),
             background_jobs: false,
             min_frame_ms: None,
             last_frame_start_ms: 0.0,

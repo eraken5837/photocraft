@@ -300,6 +300,24 @@ impl PhotocraftApp {
         })
     }
 
+    /// Like [`Self::pick_file_bytes_filtered`], but `then` receives the path and the file stays on disk.
+    /// Large archives (a `.cclibs` of embedded Illustrator files) must not be copied into memory first.
+    pub(crate) fn pick_file_path_filtered(
+        &mut self,
+        extensions: &[&str],
+        then: impl FnOnce(&mut Self, std::path::PathBuf) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters(PickRequest::open("file"), extensions);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let Picked::Paths(paths) = picked else { return Err("請選擇這台電腦上的檔案".into()) };
+            let Some(path) = paths.into_iter().next() else { return Err(CANCELLED.into()) };
+            then(app, path)
+        })
+    }
+
     /// File › Open: opens every chosen file in the order the dialog returns them, reporting each
     /// failure (see [`Self::open_paths_in_order`]).
     pub fn open_dialog_file(&mut self) -> Result<Value, String> {

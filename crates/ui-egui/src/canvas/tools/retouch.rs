@@ -265,6 +265,22 @@ impl CanvasTool for RetouchTool<'_> {
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         if self.lassos() {
             self.state.borrow_mut().lasso.pass(&self.probe).paint(draw, cx);
+        } else if self.tool == Tool::ObjectSelection {
+            let state = self.state.borrow();
+            if let (Some(press), Some(space)) = (state.press.as_ref(), cx.space())
+                && press.tool == Tool::ObjectSelection
+            {
+                let a = space.view.to_screen(Point::new(press.start[0], press.start[1]));
+                let b = space.view.to_screen(Point::new(state.last[0], state.last[1]));
+                let r = egui::Rect::from_two_pos(a, b);
+                if r.width() >= 1.0 || r.height() >= 1.0 {
+                    use craft::ui::primitives::{DataWidth, PaintShape};
+                    use craft::ui::style::DataColor;
+                    let pts = vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                    draw.stroke(&PaintShape::Path(pts.clone()), DataWidth::points(3.0), DataColor::new(egui::Color32::from_black_alpha(150)));
+                    draw.stroke(&PaintShape::Path(pts), DataWidth::points(1.5), DataColor::new(egui::Color32::from_rgb(70, 175, 255)));
+                }
+            }
         }
     }
 
@@ -296,11 +312,11 @@ impl CanvasTool for RetouchTool<'_> {
         badge.map_or(Cursor::Painted(PaintedCursor::Crosshair), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into())
     }
 
-    /// Object Selection's outline drag takes every move from the press, as the marquee's own does; the Patch and
-    /// Content-Aware Move lasso takes them as the lasso says.
+    /// Object Selection's rectangle and outline drags take every move from the press, as the marquee's own does; the
+    /// Patch and Content-Aware Move lasso takes them as the lasso says.
     fn takes_every_move(&self) -> bool {
         let mut state = self.state.borrow_mut();
-        state.drag.active() || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
+        self.tool == Tool::ObjectSelection || state.drag.active() || (self.lassos() && state.lasso.pass(&self.probe).takes_every_move())
     }
 
     fn command_form(&self) -> ToolPath {

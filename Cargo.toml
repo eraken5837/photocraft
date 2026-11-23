@@ -356,3 +356,11 @@ egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "e9711c
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
 
 
+
+# Local copies of craft-libs crates: the AI generate button in the Layers panel footer
+# (craft-layers), the Image Size / Canvas Size layout (craft-ui-patterns), and the FontPicker
+# click-to-commit fix (craft-font-manager).
+[patch."https://github.com/storytold/craft-libs"]
+craft-font-manager = { path = "vendor/craft-font-manager" }
+craft-layers = { path = "vendor/craft-layers" }
+craft-ui-patterns = { path = "vendor/craft-ui-patterns" }

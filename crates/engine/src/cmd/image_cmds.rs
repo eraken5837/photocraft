@@ -300,6 +300,33 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         check_resample_budget("image.imageSize", &d.doc, nw, nh, ", or turn Resample off to change only the resolution")?;
     }
     let scale_styles = p.get("scaleStyles").and_then(Value::as_bool).unwrap_or(true);
+    // `noiseReduction`: Preserve Details' Reduce Noise, 0 to 100 percent.
+    let noise = match p.get("noiseReduction") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
+            .ok_or_else(|| bad("image.imageSize", format!("`noiseReduction` = {v} must be a number from 0 to 100")))? as f32,
+    };
+    // `aiUpscaled`: {"<layer id>": "<png>"}, AI super-resolution results at the new size that take
+    // the place of those pixel layers' resampled pixels. Decoded before the edit, so a bad file
+    // leaves the document as it was.
+    let mut upscaled: Vec<(LayerId, Surface)> = Vec::new();
+    if let Some(map) = p.get("aiUpscaled").filter(|v| !v.is_null()) {
+        let map = map.as_object().ok_or_else(|| bad("image.imageSize", "`aiUpscaled` must map layer ids to image paths"))?;
+        if matches!(resample, Method::None) || nw < ow || nh < oh || (nw, nh) == (ow, oh) {
+            return Err(bad("image.imageSize", "`aiUpscaled` needs Resample on and a larger image"));
+        }
+        for (key, path) in map {
+            let id = key.parse::<u64>().map(LayerId).map_err(|_| bad("image.imageSize", format!("`aiUpscaled`: `{key}` is not a layer id")))?;
+            let path = path.as_str().ok_or_else(|| bad("image.imageSize", format!("`aiUpscaled`: layer {key} needs an image path")))?;
+            let layer = d.doc.layer(id).ok_or_else(|| bad("image.imageSize", format!("`aiUpscaled`: no layer {key}")))?;
+            let LayerContent::Raster(surface) = &layer.content else {
+                return Err(bad("image.imageSize", format!("`aiUpscaled`: layer {key} is not a pixel layer")));
+            };
+            upscaled.push((id, crate::ai_cmds::decode_upscaled("image.imageSize", path, nw, nh, surface.format())?));
+        }
+    }
     if !matches!(resample, Method::None) && (nw, nh) != (ow, oh) {
         // Before the sampler map or the document change: a resize that doesn't fit would trap on the web (#10024).
         crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), crate::memory_gate::image_size_need(&d.doc, nw, nh))?;
@@ -324,11 +351,53 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         if (nw, nh) != (ow, oh) {
             doc.selection = None;
         }
-        crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc_with_styles(doc, "image.imageSize", nw, nh, filter, scale_styles))
+        crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc_with_styles(doc, "image.imageSize", nw, nh, filter, scale_styles))?;
+        // Reduce Noise belongs to Preserve Details' enlargement, as in the dialog.
+        if noise > 0.0 && filter == Resample::PreserveDetails && (nw > ow || nh > oh) {
+            reduce_resample_noise(&mut doc.layers, noise, Rect::from_xywh(0, 0, nw, nh), 0);
+        }
+        for (id, surface) in upscaled {
+            if let Some(layer) = doc.layer_mut(id) {
+                layer.content = LayerContent::Raster(surface);
+            }
+        }
+        Ok(())
     })?;
     // The size the document has now: without resampling `width`/`height` are ignored (#1815).
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     Ok(json!({ "width": size.width, "height": size.height }))
+}
+
+/// Image Size's Reduce Noise (Preserve Details): the edge-preserving Reduce Noise filter on every
+/// pixel layer, its strength following `percent` (0 to 100). Masks, type and shapes are left as
+/// they are: they hold no sampled noise.
+fn reduce_resample_noise(layers: &mut [Layer], percent: f32, canvas: Rect, depth: usize) {
+    if depth > photocraft_doc::MAX_GROUP_DEPTH {
+        return;
+    }
+    let amount = (percent / 100.0).clamp(0.0, 1.0);
+    let params = photocraft_algo::FilterParams::ReduceNoise {
+        strength: 10.0 * amount,
+        preserve_details: 60.0,
+        reduce_color_noise: 45.0 * amount,
+        sharpen_details: 0.0,
+        remove_jpeg_artifact: false,
+    };
+    for layer in layers {
+        match &mut layer.content {
+            LayerContent::Raster(surface) => {
+                let bounds = surface.content_bounds();
+                if bounds.is_empty() {
+                    continue;
+                }
+                let extent = bounds.union(&canvas);
+                let area = photocraft_algo::output_area(&params, bounds, bounds, None);
+                *surface = photocraft_algo::apply_in(surface, &params, area, bounds, None, extent);
+            }
+            LayerContent::Group(group) => reduce_resample_noise(&mut group.children, percent, canvas, depth + 1),
+            _ => {}
+        }
+    }
 }
 
 /// Refuses to resample `doc` to `nw` x `nh` px when the raster alone would pass the budget, before
@@ -1242,7 +1311,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.imageSize",
             "Image Size…",
             ["Image"],
-            r##"{"width":number,"height":number,"units":"px|pt"="px" (points use the document's current resolution),"percent":%? (both sides; an explicit side wins),"resolution":ppi,"keepPrintSize":bool=false (with only a resolution: resample the pixels to keep the print size),"scaleStyles":bool=true (scale layer effects with the pixels),"resample":"automatic|preserveDetails|bicubicSmoother|bicubicSharper|bicubicAutomatic|bicubic|nearest|bilinear|lanczos|none"="bicubic"} → {width,height} (the document's size after the command; "none" changes the resolution only)"##,
+            r##"{"width":number,"height":number,"units":"px|pt"="px" (points use the document's current resolution),"percent":%? (both sides; an explicit side wins),"resolution":ppi,"keepPrintSize":bool=false (with only a resolution: resample the pixels to keep the print size),"scaleStyles":bool=true (scale layer effects with the pixels),"resample":"automatic|preserveDetails|bicubicSmoother|bicubicSharper|bicubicAutomatic|bicubic|nearest|bilinear|lanczos|none"="bicubic","noiseReduction":%=0 (Preserve Details enlargement only: edge-preserving Reduce Noise, 0 to 100),"aiUpscaled":{"<layer id>":path}? (AI super-resolution results at the new size that replace those pixel layers; RGB, enlargement only)} → {width,height} (the document's size after the command; "none" changes the resolution only)"##,
             has_doc,
             image_size
         ),
@@ -1325,3 +1394,11 @@ mod image_size_drops_selection_tests;
 
 #[cfg(test)]
 mod canvas_size_noop_history_tests;
+
+#[cfg(test)]
+#[path = "image_size_noise_tests.rs"]
+mod image_size_noise_tests;
+
+#[cfg(test)]
+#[path = "image_size_ai_tests.rs"]
+mod image_size_ai_tests;

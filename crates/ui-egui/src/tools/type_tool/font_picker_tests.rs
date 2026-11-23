@@ -173,3 +173,78 @@ fn options_bar_hover_previews_with_the_character_picker_also_shown() {
     assert_eq!(font(&mut h), "Inter", "leaving the row restores the committed font");
     let _ = Role::ComboBox;
 }
+
+#[test]
+fn filtered_font_picker_click_on_label_and_thumbnail_commits_font() {
+    use photocraft_doc::LayerContent;
+
+    let _ = photocraft_text::shared();
+    let theme = crate::theme::AppTheme::pro();
+    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_max_steps(SETTLE_STEPS).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.session.prefs.edit(|p| p.interface.language = "en".into());
+        app.ui.theme = theme;
+        let _ = crate::panel_docking::show_panel(&mut app, "ai", Some(false));
+        let _ = crate::panel_docking::show_panel(&mut app, "reversePrompt", Some(false));
+        app.run("file.new", json!({"width": 300, "height": 300})).unwrap();
+        app.run("type.create", json!({"text": "Sample", "font": "Inter", "size": 24, "orientation": "vertical"})).unwrap();
+        app.ui.tool = crate::state::Tool::Type;
+        let layer = app.session.active().unwrap().active_layer.unwrap().0;
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 6,
+            anchor: 0,
+            session: "test-inline-select".into(),
+            created: false,
+            mask: false,
+        });
+        app.sync_views();
+        app
+    });
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(8);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    let committed_font = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let st = h.state().session.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(layer).unwrap().content else { panic!("type layer") };
+        t.char_runs()[0].style.font_family.clone()
+    };
+    let click_pos = |h: &mut Harness<'static, Box<PhotocraftApp>>, pos: egui::Pos2| {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.step();
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    };
+
+    // 1. Type filter query "Jet" -> click on the Sample thumbnail of "JetBrains Mono".
+    h.query_all_by_label("Font family").next().unwrap().click();
+    h.run();
+    h.query_all_by_label("Font family").next().unwrap().type_text("Jet");
+    h.run();
+    let jb_rect = h.query_all_by_label("JetBrains Mono").next().expect("JetBrains Mono row").rect();
+    click_pos(&mut h, egui::pos2(jb_rect.min.x + 60.0, jb_rect.center().y));
+    assert_eq!(committed_font(&h), "JetBrains Mono", "clicking Sample thumbnail while filtered must commit");
+
+    // 2. Type filter query "Int" -> click on the label text of "Inter".
+    h.query_all_by_label("Font family").next().unwrap().click();
+    h.run();
+    h.query_all_by_label("Font family").next().unwrap().type_text("Int");
+    h.run();
+    let inter_rect = h.query_all_by_label("Inter").next().expect("Inter row").rect();
+    click_pos(&mut h, egui::pos2(inter_rect.max.x - 100.0, inter_rect.center().y));
+    assert_eq!(committed_font(&h), "Inter", "clicking font label while filtered must commit");
+}
